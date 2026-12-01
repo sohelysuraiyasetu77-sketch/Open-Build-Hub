@@ -2,22 +2,40 @@ import { NextResponse } from 'next/server';
 
 export const runtime = 'nodejs';
 
+const MAX_BODY_BYTES = 12_000;
+
 export async function POST(request: Request) {
   const apiKey = process.env.AI_API_KEY;
   const baseUrl = process.env.AI_BASE_URL;
   const model = process.env.AI_MODEL;
   if (!apiKey || !baseUrl || !model) {
-    return NextResponse.json({ error: 'AI is not configured. Add AI_BASE_URL, AI_API_KEY and AI_MODEL on the server to enable generation.' }, { status: 503 });
+    return NextResponse.json({ error: 'AI is not configured. Set AI_BASE_URL, AI_API_KEY and AI_MODEL on the server to enable planning.' }, { status: 503 });
+  }
+  let endpoint: URL;
+  try {
+    endpoint = new URL(baseUrl);
+    if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error('Unsupported provider URL');
+  } catch {
+    return NextResponse.json({ error: 'AI_BASE_URL must be a valid HTTP(S) URL without embedded credentials.' }, { status: 500 });
   }
 
-  let idea: unknown;
-  try { ({ idea } = await request.json()); } catch { return NextResponse.json({ error: 'Request must contain valid JSON.' }, { status: 400 }); }
+  let raw: string;
+  try {
+    raw = await request.text();
+  } catch {
+    return NextResponse.json({ error: 'Could not read request body.' }, { status: 400 });
+  }
+  if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) return NextResponse.json({ error: 'Request is too large.' }, { status: 413 });
+  let body: unknown;
+  try { body = JSON.parse(raw); } catch { return NextResponse.json({ error: 'Request must contain valid JSON.' }, { status: 400 }); }
+  const idea = body && typeof body === 'object' && 'idea' in body ? (body as { idea?: unknown }).idea : undefined;
   if (typeof idea !== 'string' || idea.trim().length < 10 || idea.length > 5000) {
     return NextResponse.json({ error: 'Describe your project in 10–5000 characters.' }, { status: 400 });
   }
 
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    const providerUrl = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const response = await fetch(providerUrl, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, temperature: 0.4, messages: [
